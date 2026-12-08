@@ -252,3 +252,47 @@ def test_real_csv_exports_bangalore_and_gadag():
         text = generate_safe_template(d_row, s_row, drv_rows)
         res = validator.validate(text, d_row, s_row, drv_rows)
         assert res.passed is True, f"Failed for {sid}: {res.block_reason}"
+
+def test_all_1620_real_rows_pass_safe_template():
+    with open(EXPORTS_DIR / "districts.csv", encoding="utf-8") as f:
+        districts = {r["district_id"]: r for r in csv.DictReader(f)}
+    with open(EXPORTS_DIR / "monthly_scores.csv", encoding="utf-8") as f:
+        scores = list(csv.DictReader(f))
+    with open(EXPORTS_DIR / "drivers.csv", encoding="utf-8") as f:
+        drivers_by_score: dict[str, list[dict[str, str]]] = {}
+        for r in csv.DictReader(f):
+            drivers_by_score.setdefault(r["score_id"], []).append(r)
+
+    assert len(districts) == 27
+    assert len(scores) == 1620
+
+    validator = AdvisoryValidator([d["district_name"] for d in districts.values()])
+    insufficient_count = 0
+
+    for s_row in scores:
+        d_row = districts[s_row["district_id"]]
+        drv_rows = drivers_by_score.get(s_row["score_id"], [])
+        text = generate_safe_template(d_row, s_row, drv_rows)
+        res = validator.validate(text, d_row, s_row, drv_rows)
+        assert res.passed is True, f"False block on {s_row['score_id']}: {res.block_reason}"
+        if s_row["risk_tier"] == "Insufficient":
+            insufficient_count += 1
+
+    assert insufficient_count == 60
+    assert validator.total_checked == 1620
+    assert validator.total_blocked == 0
+    assert validator.block_rate == 0.0
+
+
+def test_blocks_subtle_0001_score_drift(bangalore_urban_data):
+    district, score, drivers = bangalore_urban_data
+    validator = AdvisoryValidator(ALL_DISTRICTS)
+    drifted_text = (
+        "Bangalore Urban (2025-07) shows Medium risk at 0.4136. "
+        "A similar pattern occurred in 1 of 1 past monsoons. Historical match, never a cause."
+    )
+
+    result = validator.validate(drifted_text, district, score, drivers)
+    assert result.passed is False
+    assert "Unverified numeric value" in (result.block_reason or "")
+    assert "0.4135" in result.advisory_text
